@@ -2852,6 +2852,12 @@ async function renderAlbum(id) {
   bindDetailControls();
   renderDetailRows();
   window.addEventListener("resize", renderDetailRowsOnResize, { passive: true });
+  // Fetch the lightbox during idle time: the first photo then opens without waiting.
+  const warmLightbox = () => { loadLightbox().catch(() => {}); };
+  window.setTimeout(() => {
+    if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(warmLightbox, { timeout: 3000 });
+    else warmLightbox();
+  }, 1500);
 }
 
 function bindDetailControls() {
