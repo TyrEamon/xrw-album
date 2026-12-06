@@ -92,6 +92,9 @@ const staticData = {
   photoOffsets: new Map(),
   photoOrders: new Map(),
   randomAlbums: new Map(),
+  coverChunks: new Map(),
+  coverBase: "",
+  coverSourceId: "main",
   tags: null,
   likes: readStaticLikes()
 };
@@ -112,6 +115,44 @@ function appPathname() {
 function appUrl(path) {
   if (!BASE_PATH || /^https?:\/\//i.test(path)) return path;
   return `${BASE_PATH}${path === "/" ? "" : path}`;
+}
+
+const DEFAULT_PAGE_META = {
+  title: "绮影志 · VELVET ARCHIVE",
+  description: "绮影志 · VELVET ARCHIVE：按发布顺序归档的图集与图片资料，支持标签浏览、搜索与灯箱看图。"
+};
+
+function setHeadNode(selector, tagName, attrs) {
+  let node = document.head.querySelector(selector);
+  if (!node) {
+    node = document.createElement(tagName);
+    document.head.appendChild(node);
+  }
+  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+}
+
+// Every route shares one HTML file, so the title and the meta tags are the only per-page signal
+// a crawler or a share card sees. Deep links land on 404.html, which runs this same router.
+function syncPageMeta({ title, description, image } = {}) {
+  const pageTitle = title || DEFAULT_PAGE_META.title;
+  const pageDescription = description || DEFAULT_PAGE_META.description;
+  const pageUrl = `${location.origin}${location.pathname}`;
+  const artwork = image ? String(image) : "";
+  document.title = pageTitle;
+  setHeadNode('meta[name="description"]', "meta", { name: "description", content: pageDescription });
+  setHeadNode('meta[property="og:type"]', "meta", { property: "og:type", content: "article" });
+  setHeadNode('meta[property="og:site_name"]', "meta", { property: "og:site_name", content: "绮影志 · VELVET ARCHIVE" });
+  setHeadNode('meta[property="og:title"]', "meta", { property: "og:title", content: pageTitle });
+  setHeadNode('meta[property="og:description"]', "meta", { property: "og:description", content: pageDescription });
+  setHeadNode('meta[property="og:url"]', "meta", { property: "og:url", content: pageUrl });
+  setHeadNode('meta[name="twitter:card"]', "meta", { name: "twitter:card", content: artwork ? "summary_large_image" : "summary" });
+  setHeadNode('meta[name="twitter:title"]', "meta", { name: "twitter:title", content: pageTitle });
+  setHeadNode('meta[name="twitter:description"]', "meta", { name: "twitter:description", content: pageDescription });
+  setHeadNode('link[rel="canonical"]', "link", { rel: "canonical", href: pageUrl });
+  if (artwork) {
+    setHeadNode('meta[property="og:image"]', "meta", { property: "og:image", content: artwork });
+    setHeadNode('meta[name="twitter:image"]', "meta", { name: "twitter:image", content: artwork });
+  }
 }
 
 function dataUrl(path, sourceBase = "") {
@@ -435,7 +476,9 @@ async function staticCatalogs() {
     const loaded = await Promise.all(announced.filter(Boolean).map(async ({ source, manifest }) => {
       if (source.id !== "main" && !manifest?.catalog) return { source, manifest, albums: null };
       try {
-        const albums = await fetchStaticJson("albums.json", source.base, source.id);
+        const albums = source.id === "main"
+          ? await fetchMainCatalog(source)
+          : await fetchStaticJson("albums.json", source.base, source.id);
         if (!Array.isArray(albums)) throw new Error("Static album catalog is invalid");
         return {
           source,
@@ -504,6 +547,74 @@ async function staticAlbums() {
       .map((album, order) => ({ ...album, order }));
   }
   return staticData.albums;
+}
+
+// The catalog index ships positional rows: [id, title, count, order, views, tags, publishedAt].
+// Covers are not in it - they come from chunk files addressed by the same row position, so a
+// page only downloads the covers it actually renders.
+const COVER_CHUNK_SIZE = 10;
+
+function albumFromIndexRow(row, index) {
+  if (!Array.isArray(row) || typeof row[0] !== "string") return null;
+  return {
+    id: row[0],
+    title: String(row[1] || ""),
+    count: Number(row[2]) || 0,
+    order: Number(row[3]) || index,
+    views: Number(row[4]) || 0,
+    tags: Array.isArray(row[5]) ? row[5].map((tag) => String(tag)) : [],
+    ...(row[6] ? { publishedAt: String(row[6]) } : {}),
+    coverIndex: index
+  };
+}
+
+async function fetchMainCatalog(source) {
+  try {
+    const rows = await fetchStaticJson("index-all.json", source.base, source.id);
+    if (!Array.isArray(rows)) throw new Error("Static album index is invalid");
+    const albums = rows.map(albumFromIndexRow).filter(Boolean);
+    if (rows.length && !albums.length) throw new Error("Static album index has no usable rows");
+    staticData.coverBase = source.base;
+    staticData.coverSourceId = source.id;
+    return albums;
+  } catch (error) {
+    // Older deploys (and the build fixture) publish albums.json without the index.
+    console.warn("Album index unavailable; falling back to albums.json", error);
+    const albums = await fetchStaticJson("albums.json", source.base, source.id);
+    if (!Array.isArray(albums)) throw new Error("Static album catalog is invalid");
+    return albums;
+  }
+}
+
+function coverChunkFile(chunk) {
+  return `covers/${String(chunk).padStart(3, "0")}.json`;
+}
+
+async function ensureCovers(albums) {
+  const pending = albums.filter((album) => album && !album.cover && Number.isFinite(album.coverIndex));
+  if (!pending.length || !staticData.coverBase) return albums;
+  const chunks = [...new Set(pending.map((album) => Math.floor(album.coverIndex / COVER_CHUNK_SIZE)))];
+  const missing = chunks.filter((chunk) => !staticData.coverChunks.has(chunk));
+  for (let start = 0; start < missing.length; start += 8) {
+    await Promise.all(missing.slice(start, start + 8).map(async (chunk) => {
+      try {
+        const rows = await fetchStaticJson(coverChunkFile(chunk), staticData.coverBase, staticData.coverSourceId);
+        staticData.coverChunks.set(chunk, Array.isArray(rows) ? rows : []);
+      } catch (error) {
+        staticData.coverChunks.set(chunk, []);
+        console.warn(`Cover chunk unavailable: ${chunk}`, error);
+      }
+    }));
+  }
+  for (const album of pending) {
+    const chunk = Math.floor(album.coverIndex / COVER_CHUNK_SIZE);
+    const row = staticData.coverChunks.get(chunk)?.[album.coverIndex % COVER_CHUNK_SIZE];
+    if (!Array.isArray(row) || !row[0]) continue;
+    album.cover = String(row[0]);
+    if (Number(row[1]) > 0) album.coverWidth = Number(row[1]);
+    if (Number(row[2]) > 0) album.coverHeight = Number(row[2]);
+  }
+  return albums;
 }
 
 // Only "veil-<n>" ids carry a comparable number; the legacy "<base36>-<hash>" ids
@@ -592,7 +703,7 @@ async function staticAlbumDetail(id, albumHint = null) {
 function photoShardKey(id) {
   if (id.startsWith("veil-")) {
     const galleryId = Number(id.slice("veil-".length));
-    if (Number.isFinite(galleryId)) return `veil-${Math.floor(galleryId / 25).toString().padStart(5, "0")}`;
+    if (Number.isFinite(galleryId)) return `veil-${Math.floor(galleryId / 10).toString().padStart(5, "0")}`;
   }
   return id.slice(0, 3);
 }
@@ -660,7 +771,7 @@ async function staticAlbumsResponse(requestUrl) {
     page,
     limit,
     total: matched.length,
-    albums: matched.slice(start, start + limit).map(withStaticLike)
+    albums: (await ensureCovers(matched.slice(start, start + limit))).map(withStaticLike)
   };
 }
 
@@ -771,7 +882,7 @@ async function staticPhotosResponse(requestUrl) {
   const start = (page - 1) * limit;
   const end = Math.min(start + limit, total);
   const photos = scope === "album"
-    ? orderedAlbums.slice(start, end).map(staticAlbumPreviewPhoto)
+    ? (await ensureCovers(orderedAlbums.slice(start, end))).map(staticAlbumPreviewPhoto)
     : [];
 
   if (scope === "all") {
@@ -3156,10 +3267,25 @@ async function route() {
     await gimgSession.ensure({ verify });
     if (match) {
       await renderAlbum(decodeURIComponent(match[1]));
+      // /api/album answers {album, tags, photos}, so the share card reads the nested album.
+      const album = currentAlbum?.album;
+      if (album) {
+        const cover = album.cover || currentAlbum.photos?.[0]?.url || "";
+        syncPageMeta({
+          title: `${album.title} · 绮影志`,
+          description: `${album.title} － ${Number(album.count) || 0} 张图片，绮影志 VELVET ARCHIVE。`,
+          image: cover ? normalizeImageUrl(cover) : ""
+        });
+      }
     } else if (appPathname() === "/tags") {
       await renderTagsPage();
+      syncPageMeta({
+        title: "标签目录 · 绮影志 VELVET ARCHIVE",
+        description: "按标签浏览绮影志归档的全部图集。"
+      });
     } else {
       await renderHome();
+      syncPageMeta();
     }
   } catch (error) {
     errorPanel(error);

@@ -5,7 +5,7 @@ on:
     branches:
       - main
   schedule:
-    - cron: "17 */2 * * *"
+    - cron: "17 */6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -53,6 +53,9 @@ jobs:
           JSON_FALLBACK_BASE: https://gimg.mtcacg.top/json
           EXTERNAL_DATA_SOURCES: xrw-data-1=https://tyreamon.github.io/xrw-data-1/data,xrw-data-2=https://tyreamon.github.io/xrw-data-2/data,xrw-data-3=https://tyreamon.github.io/xrw-data-3/data
           UMAMI_SHARE_ID: ${{ secrets.UMAMI_SHARE_ID }}
+          # 站内 /album/<id> 访问量还很小，30 天窗口只能凑出个位数条目；
+          # 先用一年窗口把榜单撑起来，等日常访问量上来再收回 90 天。
+          UMAMI_WINDOW_DAYS: "365"
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

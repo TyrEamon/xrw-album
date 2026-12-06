@@ -71,10 +71,17 @@ async function copyDir(source, target) {
   }
 }
 
+// 10 albums per detail shard keeps one album's payload near 130 KB (25 gave ~320 KB).
+const PHOTO_SHARD_SIZE = 10;
+// Covers are the bulk of the catalog (6.3 MB of opaque URLs), so they live in chunk files
+// addressed by catalog position. 10 per chunk keeps random/hot grids cheap: 72 scattered
+// albums read 72 chunks of ~1.3 KB instead of 72 chunks of 12 KB.
+const COVER_CHUNK = 10;
+
 function photoShardKey(id) {
   if (id.startsWith("veil-")) {
     const galleryId = Number(id.slice("veil-".length));
-    if (Number.isFinite(galleryId)) return `veil-${Math.floor(galleryId / 25).toString().padStart(5, "0")}`;
+    if (Number.isFinite(galleryId)) return `veil-${Math.floor(galleryId / PHOTO_SHARD_SIZE).toString().padStart(5, "0")}`;
   }
   return id.slice(0, 3);
 }
@@ -204,6 +211,43 @@ async function loadAlbumViews() {
   }
 }
 
+// The index the browser loads on every visit keeps only what browsing, search and sorting
+// need. Covers are the single largest field (6.3 MB of opaque URLs), so they are split into
+// COVER_CHUNK-sized files addressed by catalog position. albums.json is still written for one
+// release so browsers holding the previous app.js keep working.
+async function writeCatalogIndex(albums) {
+  const index = albums.map((album) => [
+    album.id,
+    album.title,
+    album.count,
+    album.order,
+    Number(album.views) || 0,
+    Array.isArray(album.tags) ? album.tags : [],
+    album.publishedAt || ""
+  ]);
+  const indexJson = `${JSON.stringify(index)}\n`;
+  await fs.writeFile(path.join(outDir, "data/index-all.json"), indexJson);
+
+  const coverDir = path.join(outDir, "data/covers");
+  await fs.mkdir(coverDir, { recursive: true });
+  let coverBytes = 0;
+  for (let start = 0; start < albums.length; start += COVER_CHUNK) {
+    const chunk = albums.slice(start, start + COVER_CHUNK).map((album) => [
+      album.cover || "",
+      Number(album.coverWidth) || 0,
+      Number(album.coverHeight) || 0
+    ]);
+    const chunkJson = `${JSON.stringify(chunk)}\n`;
+    coverBytes += Buffer.byteLength(chunkJson);
+    await fs.writeFile(path.join(coverDir, `${String(start / COVER_CHUNK).padStart(3, "0")}.json`), chunkJson);
+  }
+  return {
+    indexBytes: Buffer.byteLength(indexJson),
+    coverBytes,
+    coverChunks: Math.ceil(albums.length / COVER_CHUNK)
+  };
+}
+
 async function writeAlbumsAndManifest(snapshotGalleries, removedIDs, coverSizes, analytics) {
   const views = analytics.albums;
   const baseAlbums = JSON.parse(await fs.readFile(path.join(rootDir, "data/albums.json"), "utf8"));
@@ -246,6 +290,7 @@ async function writeAlbumsAndManifest(snapshotGalleries, removedIDs, coverSizes,
     version: 1,
     sources: externalDataSources
   })}\n`);
+  return writeCatalogIndex(combined);
 }
 
 function pagesIndex(html) {
@@ -276,7 +321,7 @@ async function main() {
   const { galleries: snapshotGalleries, removedIDs } = await loadSnapshotGalleries();
   const analytics = await loadAlbumViews();
   const shardStats = await writePhotoShards(snapshotGalleries, removedIDs);
-  await writeAlbumsAndManifest(snapshotGalleries, removedIDs, shardStats.coverSizes, analytics);
+  const catalogStats = await writeAlbumsAndManifest(snapshotGalleries, removedIDs, shardStats.coverSizes, analytics);
 
   const indexPath = path.join(outDir, "index.html");
   const html = await fs.readFile(indexPath, "utf8");
@@ -289,6 +334,8 @@ async function main() {
   console.log(`Base path: ${basePath}`);
   console.log(`Album details: ${shardStats.albumDetailCount}`);
   console.log(`Photo detail shards: ${shardStats.shardCount}`);
+  console.log(`Catalog index: ${(catalogStats.indexBytes / 1048576).toFixed(2)} MB`);
+  console.log(`Cover chunks: ${catalogStats.coverChunks} (${(catalogStats.coverBytes / 1048576).toFixed(2)} MB)`);
   console.log(`Snapshot albums: ${snapshotGalleries.length}`);
   console.log(`Removed albums: ${removedIDs.size}`);
   console.log(`Unique tags: ${countUniqueSnapshotTags(snapshotGalleries)}`);
