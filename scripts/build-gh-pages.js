@@ -273,20 +273,12 @@ async function writeAlbumPages(albums, shellHtml) {
   return { pages: albums.length, bytes };
 }
 
-// Pre-rendered album pages only help if crawlers can find them: one sitemap lists every URL.
-async function writeSitemap(albums) {
-  const urls = [`${SITE_URL}/`].concat(albums.map((album) => `${SITE_URL}/album/${encodeURIComponent(album.id)}/`));
-  const body = [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-    ...urls.map((url) => `  <url><loc>${escapeHtml(url)}</loc></url>`),
-    "</urlset>",
-    ""
-  ].join("\n");
-  await fs.writeFile(path.join(outDir, "sitemap.xml"), body);
-  const robots = ["User-agent: *", "Allow: /", `Sitemap: ${SITE_URL}/sitemap.xml`, ""].join("\n");
+// The archive is meant to be reached by link, not by search: keep crawlers out entirely.
+async function writeRobots() {
+  // Blocking crawls here would also hide the noindex meta, so allow and rely on the tag.
+  const robots = ["User-agent: *", "Allow: /", ""].join("\n");
   await fs.writeFile(path.join(outDir, "robots.txt"), robots);
-  return { urls: urls.length, bytes: Buffer.byteLength(body) };
+  return { bytes: Buffer.byteLength(robots) };
 }
 
 async function writeCatalogIndex(albums) {
@@ -405,7 +397,7 @@ async function main() {
   await fs.writeFile(path.join(outDir, "404.html"), rendered);
   await fs.writeFile(path.join(outDir, ".nojekyll"), "");
   const pageStats = await writeAlbumPages(catalogStats.albums, rendered);
-  const sitemapStats = await writeSitemap(catalogStats.albums);
+  const robotsStats = await writeRobots();
 
   console.log(`Built GitHub Pages static site at ${path.relative(rootDir, outDir)}`);
   console.log(`Base path: ${basePath}`);
@@ -414,7 +406,7 @@ async function main() {
   console.log(`Catalog index: ${(catalogStats.indexBytes / 1048576).toFixed(2)} MB`);
   console.log(`Cover chunks: ${catalogStats.coverChunks} (${(catalogStats.coverBytes / 1048576).toFixed(2)} MB)`);
   console.log(`Album pages: ${pageStats.pages} (${(pageStats.bytes / 1048576).toFixed(2)} MB)`);
-  console.log(`Sitemap: ${sitemapStats.urls} urls (${(sitemapStats.bytes / 1048576).toFixed(2)} MB)`);
+  console.log(`robots.txt: allow all, pages carry noindex`);
   console.log(`Snapshot albums: ${snapshotGalleries.length}`);
   console.log(`Removed albums: ${removedIDs.size}`);
   console.log(`Unique tags: ${countUniqueSnapshotTags(snapshotGalleries)}`);
