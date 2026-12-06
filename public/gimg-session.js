@@ -1,6 +1,14 @@
 export const GIMG_ORIGIN = "https://gimg.mtcacg.top";
 export const GIMG_SITEKEY = "0x4AAAAAAFTJSOtoMzTQgkm3";
 
+// index.html starts this request during parsing; it is single-use and may be absent.
+function takePreflight() {
+  const pending = globalThis.__gimgSessionPreflight;
+  if (!pending) return null;
+  globalThis.__gimgSessionPreflight = null;
+  return pending;
+}
+
 export function isGimgUrl(value) {
   try { return new URL(value).origin === GIMG_ORIGIN; } catch { return false; }
 }
@@ -30,7 +38,36 @@ export function createGimgSession({
   const valid = () => state?.authenticated === true && state.expiresAt * 1000 > now();
   const ready = () => legacy || (state && state.mode !== "enforce") || valid();
 
+  function parseSession(status, ok, payload) {
+    if (!ok || payload?.ok !== true || !["off", "observe", "enforce"].includes(payload.mode)
+        || typeof payload.authenticated !== "boolean"
+        || (payload.expiresAt !== null && (!Number.isFinite(payload.expiresAt) || payload.expiresAt <= 0))
+        || (payload.authenticated && payload.expiresAt === null)) {
+      throw new Error(`Gimg session request failed (${status})`);
+    }
+    return payload;
+  }
+
+  async function takeEarlySession(pending) {
+    const raw = await pending.catch(() => null);
+    if (!raw || typeof raw.body !== "string") return null;
+    if (raw.status === 404 && state?.mode !== "enforce") {
+      legacy = true;
+      return { ok: true, mode: "off", authenticated: false, expiresAt: null };
+    }
+    let payload = null;
+    try { payload = JSON.parse(raw.body); } catch { return null; }
+    try { return parseSession(raw.status, raw.ok, payload); } catch { return null; }
+  }
+
   async function exchange(token) {
+    if (token === undefined) {
+      const pending = takePreflight();
+      if (pending) {
+        const early = await takeEarlySession(pending);
+        if (early) return early;
+      }
+    }
     const controller = new AbortController();
     const timeout = setTimer(() => controller.abort(), requestTimeout);
     try {
@@ -47,13 +84,7 @@ export function createGimgSession({
         return { ok: true, mode: "off", authenticated: false, expiresAt: null };
       }
       const data = await response.json();
-      if (!response.ok || data?.ok !== true || !["off", "observe", "enforce"].includes(data.mode)
-          || typeof data.authenticated !== "boolean"
-          || (data.expiresAt !== null && (!Number.isFinite(data.expiresAt) || data.expiresAt <= 0))
-          || (data.authenticated && data.expiresAt === null)) {
-        throw new Error(`Gimg session request failed (${response.status})`);
-      }
-      return data;
+      return parseSession(response.status, response.ok, data);
     } finally { clearTimer(timeout); }
   }
 

@@ -185,3 +185,32 @@ test("session fetch abort timeout is bounded", async () => {
   assert.equal(f.requests.length, 1);
   assert.equal(f.timers.size, 0);
 });
+
+test("session preflight from index.html is reused once instead of fetched again", async () => {
+  globalThis.__gimgSessionPreflight = Promise.resolve({
+    status: 200,
+    ok: true,
+    body: JSON.stringify({ ok: true, mode: "observe", authenticated: false, expiresAt: null })
+  });
+  try {
+    const f = fixture([reply("observe")]);
+    const state = await f.session.ensure();
+    assert.equal(state.mode, "observe");
+    assert.equal(f.requests.length, 0, "the prefetched response must satisfy the first GET");
+    assert.equal(globalThis.__gimgSessionPreflight, null, "the preflight is single-use");
+  } finally {
+    delete globalThis.__gimgSessionPreflight;
+  }
+});
+
+test("a failed preflight falls back to a real session request", async () => {
+  globalThis.__gimgSessionPreflight = Promise.resolve({ status: 500, ok: false, body: "{}" });
+  try {
+    const f = fixture([reply("observe")]);
+    const state = await f.session.ensure();
+    assert.equal(state.mode, "observe");
+    assert.equal(f.requests.length, 1, "an unusable preflight must not poison the session");
+  } finally {
+    delete globalThis.__gimgSessionPreflight;
+  }
+});

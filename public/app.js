@@ -1,6 +1,6 @@
 import { parseSearch, matchesSearch, quoteSearchValue, searchToFields, buildSearchQuery } from "./search.js?v=20260918-2";
 
-import { createGimgSession, createTurnstilePanel, isGimgUrl } from "./gimg-session.js?v=20261010-4";
+import { createGimgSession, createTurnstilePanel, isGimgUrl } from "./gimg-session.js?v=20261206-1";
 import { rankHotAlbums } from "./hot-ranking.js?v=20261011-1";
 
 const app = document.querySelector("#app");
