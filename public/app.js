@@ -106,10 +106,11 @@ function normalizeBasePath(value) {
 
 function appPathname() {
   const pathname = location.pathname || "/";
-  if (BASE_PATH && (pathname === BASE_PATH || pathname.startsWith(`${BASE_PATH}/`))) {
-    return pathname.slice(BASE_PATH.length) || "/";
-  }
-  return pathname;
+  const relative = BASE_PATH && (pathname === BASE_PATH || pathname.startsWith(`${BASE_PATH}/`))
+    ? pathname.slice(BASE_PATH.length) || "/"
+    : pathname;
+  // Static hosting answers /album/<id>/ from a directory index, so the trailing slash is cosmetic.
+  return relative.length > 1 ? relative.replace(/\/+$/, "") || "/" : relative;
 }
 
 function appUrl(path) {

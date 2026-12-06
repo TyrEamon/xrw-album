@@ -21,6 +21,7 @@ publisher/local-uploader-data/
 .wrangler/
 dist-worker-dry-run/
 dist-gh-pages/
+_verify/
 
 android/.gradle/
 android/build/

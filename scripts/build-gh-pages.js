@@ -77,6 +77,8 @@ const PHOTO_SHARD_SIZE = 10;
 // addressed by catalog position. 10 per chunk keeps random/hot grids cheap: 72 scattered
 // albums read 72 chunks of ~1.3 KB instead of 72 chunks of 12 KB.
 const COVER_CHUNK = 10;
+// Absolute origin used for canonical/og:url of the pre-rendered album pages.
+const SITE_URL = (process.env.SITE_URL || "https://album.mtcacg.top").replace(/\/+$/, "");
 
 function photoShardKey(id) {
   if (id.startsWith("veil-")) {
@@ -215,6 +217,78 @@ async function loadAlbumViews() {
 // need. Covers are the single largest field (6.3 MB of opaque URLs), so they are split into
 // COVER_CHUNK-sized files addressed by catalog position. albums.json is still written for one
 // release so browsers holding the previous app.js keep working.
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// A static host can only answer 200 for a URL that exists as a file. One directory index per
+// album gives every deep link a real page: crawlers get the album's own title, description and
+// cover without running JavaScript, and the app still takes over on load.
+async function writeAlbumPages(albums, shellHtml) {
+  if (process.env.PRERENDER_ALBUM_PAGES === "0") return { pages: 0, bytes: 0 };
+  const titleMark = "<title>绮影志 · VELVET ARCHIVE</title>";
+  const descriptionMark = '<meta name="description" content="绮影志 · VELVET ARCHIVE：按发布顺序归档的图集与图片资料，支持标签浏览、搜索与灯箱看图。">';
+  const ogTitleMark = '<meta property="og:title" content="绮影志 · VELVET ARCHIVE">';
+  const ogDescriptionMark = '<meta property="og:description" content="绮影志 · VELVET ARCHIVE：按发布顺序归档的图集与图片资料，支持标签浏览、搜索与灯箱看图。">';
+  const twitterCardMark = '<meta name="twitter:card" content="summary">';
+  for (const mark of [titleMark, descriptionMark, ogTitleMark, ogDescriptionMark, twitterCardMark]) {
+    if (!shellHtml.includes(mark)) throw new Error(`Album page shell is missing: ${mark}`);
+  }
+
+  let bytes = 0;
+  // One directory per album: writing them one by one costs minutes, so fan out with a small pool.
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < albums.length) {
+      const album = albums[cursor];
+      cursor += 1;
+      const pageUrl = `${SITE_URL}/album/${encodeURIComponent(album.id)}/`;
+      const pageTitle = `${album.title} · 绮影志`;
+      const pageDescription = `${album.title} － ${Number(album.count) || 0} 张图片，绮影志 VELVET ARCHIVE。`;
+      const cover = album.cover ? String(album.cover) : "";
+      const extra = [
+      `<meta property="og:url" content="${escapeHtml(pageUrl)}">`,
+      `<link rel="canonical" href="${escapeHtml(pageUrl)}">`,
+      cover ? `<meta property="og:image" content="${escapeHtml(cover)}">` : "",
+      cover ? `<meta name="twitter:image" content="${escapeHtml(cover)}">` : ""
+      ].filter(Boolean).join("\n    ");
+      const html = shellHtml
+      .replace(titleMark, `<title>${escapeHtml(pageTitle)}</title>`)
+      .replace(descriptionMark, `<meta name="description" content="${escapeHtml(pageDescription)}">`)
+      .replace(ogTitleMark, `<meta property="og:title" content="${escapeHtml(pageTitle)}">`)
+      .replace(ogDescriptionMark, `<meta property="og:description" content="${escapeHtml(pageDescription)}">`)
+      .replace(twitterCardMark, `<meta name="twitter:card" content="${cover ? "summary_large_image" : "summary"}">`)
+      .replace("</head>", `    ${extra}\n  </head>`);
+      const dir = path.join(outDir, "album", album.id);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, "index.html"), html);
+      bytes += Buffer.byteLength(html);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(32, albums.length) }, worker));
+  return { pages: albums.length, bytes };
+}
+
+// Pre-rendered album pages only help if crawlers can find them: one sitemap lists every URL.
+async function writeSitemap(albums) {
+  const urls = [`${SITE_URL}/`].concat(albums.map((album) => `${SITE_URL}/album/${encodeURIComponent(album.id)}/`));
+  const body = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ...urls.map((url) => `  <url><loc>${escapeHtml(url)}</loc></url>`),
+    "</urlset>",
+    ""
+  ].join("\n");
+  await fs.writeFile(path.join(outDir, "sitemap.xml"), body);
+  const robots = ["User-agent: *", "Allow: /", `Sitemap: ${SITE_URL}/sitemap.xml`, ""].join("\n");
+  await fs.writeFile(path.join(outDir, "robots.txt"), robots);
+  return { urls: urls.length, bytes: Buffer.byteLength(body) };
+}
+
 async function writeCatalogIndex(albums) {
   const index = albums.map((album) => [
     album.id,
@@ -290,7 +364,8 @@ async function writeAlbumsAndManifest(snapshotGalleries, removedIDs, coverSizes,
     version: 1,
     sources: externalDataSources
   })}\n`);
-  return writeCatalogIndex(combined);
+  const catalog = await writeCatalogIndex(combined);
+  return { ...catalog, albums: combined };
 }
 
 function pagesIndex(html) {
@@ -329,6 +404,8 @@ async function main() {
   await fs.writeFile(indexPath, rendered);
   await fs.writeFile(path.join(outDir, "404.html"), rendered);
   await fs.writeFile(path.join(outDir, ".nojekyll"), "");
+  const pageStats = await writeAlbumPages(catalogStats.albums, rendered);
+  const sitemapStats = await writeSitemap(catalogStats.albums);
 
   console.log(`Built GitHub Pages static site at ${path.relative(rootDir, outDir)}`);
   console.log(`Base path: ${basePath}`);
@@ -336,6 +413,8 @@ async function main() {
   console.log(`Photo detail shards: ${shardStats.shardCount}`);
   console.log(`Catalog index: ${(catalogStats.indexBytes / 1048576).toFixed(2)} MB`);
   console.log(`Cover chunks: ${catalogStats.coverChunks} (${(catalogStats.coverBytes / 1048576).toFixed(2)} MB)`);
+  console.log(`Album pages: ${pageStats.pages} (${(pageStats.bytes / 1048576).toFixed(2)} MB)`);
+  console.log(`Sitemap: ${sitemapStats.urls} urls (${(sitemapStats.bytes / 1048576).toFixed(2)} MB)`);
   console.log(`Snapshot albums: ${snapshotGalleries.length}`);
   console.log(`Removed albums: ${removedIDs.size}`);
   console.log(`Unique tags: ${countUniqueSnapshotTags(snapshotGalleries)}`);
