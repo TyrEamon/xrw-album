@@ -214,3 +214,12 @@ test("a failed preflight falls back to a real session request", async () => {
     delete globalThis.__gimgSessionPreflight;
   }
 });
+
+test("the lightbox loads on demand instead of on every page view", async () => {
+  const app = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  const html = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.doesNotMatch(html, /fancybox\.umd\.js/, "the shell must not ship the lightbox script");
+  assert.doesNotMatch(html, /fancybox\.css/, "the shell must not ship the lightbox stylesheet");
+  assert.match(app, /await loadLightbox\(\);/, "opening a photo must load the lightbox first");
+  assert.match(app, /loadAsset\("script", \{ src: "\/lib\/fancybox\.umd\.js/);
+});

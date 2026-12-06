@@ -3165,6 +3165,39 @@ async function flushLikes(id) {
   }
 }
 
+// The lightbox is only needed once someone opens a photo: 36 KB of script plus its
+// stylesheet are fetched on demand instead of delaying every page view.
+let lightboxFlight = null;
+function loadAsset(tag, attributes) {
+  return new Promise((resolve, reject) => {
+    const node = document.createElement(tag);
+    Object.entries(attributes).forEach(([name, value]) => node.setAttribute(name, value));
+    node.onload = () => resolve(node);
+    node.onerror = () => {
+      node.remove();
+      reject(new Error(`failed to load ${attributes.href || attributes.src}`));
+    };
+    document.head.append(node);
+  });
+}
+
+function loadLightbox() {
+  if (window.Fancybox?.show) return Promise.resolve(window.Fancybox);
+  if (!lightboxFlight) {
+    lightboxFlight = Promise.all([
+      loadAsset("script", { src: "/lib/fancybox.umd.js?v=20260821-1" }),
+      loadAsset("link", { rel: "stylesheet", href: "/lib/fancybox.css?v=20260821-1" })
+    ]).then(() => {
+      if (!window.Fancybox?.show) throw new Error("lightbox unavailable");
+      return window.Fancybox;
+    }).catch((error) => {
+      lightboxFlight = null;
+      throw error;
+    });
+  }
+  return lightboxFlight;
+}
+
 async function openLightbox(index) {
   if (!currentAlbum?.photos?.length) return;
   const album = currentAlbum;
@@ -3173,9 +3206,14 @@ async function openLightbox(index) {
   lightboxIndex = index;
 
   if (!window.Fancybox?.show) {
-    window.open(currentAlbum.photos[index].url, "_blank", "noopener");
-    lightboxIndex = null;
-    return;
+    try {
+      await loadLightbox();
+    } catch {
+      window.open(currentAlbum.photos[index].url, "_blank", "noopener");
+      lightboxIndex = null;
+      return;
+    }
+    if (currentAlbum !== album || !appPathname().startsWith("/album/")) return;
   }
 
   const mobileViewer = window.matchMedia?.("(max-width: 760px)").matches;
